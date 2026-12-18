@@ -58,7 +58,9 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/_next/image") ||
     /\.(?:css|js|png|svg|ico|jpg|jpeg|webp|gif|woff2?)$/i.test(url.pathname)
   ) {
-    event.respondWith(handleStaticAssetRequest(request))
+    const refresh = fetchAndCache(request).catch(() => undefined)
+    event.waitUntil(refresh.then(() => undefined))
+    event.respondWith(handleStaticAssetRequest(request, refresh))
   }
 })
 
@@ -68,44 +70,46 @@ self.addEventListener("message", (event) => {
   }
 })
 
-async function handleNavigationRequest(request) {
-  const runtimeCache = await caches.open(RUNTIME_CACHE_NAME)
-
-  try {
-    const response = await fetch(request)
-
-    if (response.ok) {
-      await runtimeCache.put(request, response.clone())
+// Returning a live response must not depend on Cache Storage being available.
+async function fetchAndCache(request) {
+  const response = await fetch(request)
+  if (response.ok && response.status !== 206) {
+    try {
+      const runtime = await caches.open(RUNTIME_CACHE_NAME)
+      await runtime.put(request, response.clone())
+    } catch {
+      // Cache writes are best effort, including when the device is out of space.
     }
+  }
+  return response
+}
 
-    return response
-  } catch (error) {
-    return (await runtimeCache.match(request)) || (await caches.match(request)) || (await caches.match("/offline.html"))
+async function matchCached(cacheName, request) {
+  try {
+    return await caches.match(request, { cacheName })
+  } catch {
+    return undefined
   }
 }
 
-async function handleStaticAssetRequest(request) {
-  const runtimeCache = await caches.open(RUNTIME_CACHE_NAME)
-  const cachedResponse = await runtimeCache.match(request)
-
-  const networkResponsePromise = fetch(request)
-    .then(async (response) => {
-      if (response.ok) {
-        await runtimeCache.put(request, response.clone())
-      }
-
-      return response
-    })
-    .catch(() => undefined)
-
-  if (cachedResponse) {
-    return cachedResponse
+async function handleNavigationRequest(request) {
+  try {
+    return await fetchAndCache(request)
+  } catch {
+    return (
+      (await matchCached(RUNTIME_CACHE_NAME, request)) ||
+      (await matchCached(PRECACHE_NAME, request)) ||
+      (await matchCached(PRECACHE_NAME, "/offline.html")) ||
+      new Response("Offline", { status: 503 })
+    )
   }
+}
 
-  const networkResponse = await networkResponsePromise
-  if (networkResponse) {
-    return networkResponse
-  }
-
-  return (await caches.match(request)) || Response.error()
+async function handleStaticAssetRequest(request, refresh) {
+  return (
+    (await matchCached(RUNTIME_CACHE_NAME, request)) ||
+    (await refresh) ||
+    (await matchCached(PRECACHE_NAME, request)) ||
+    Response.error()
+  )
 }

@@ -10,7 +10,8 @@
     "build": "next build",
     "dev": "next dev",
     "lint": "next lint",
-    "start": "next start"
+    "start": "next start",
+    "test:pwa": "node --test tests/service-worker.test.cjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",
